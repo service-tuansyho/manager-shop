@@ -10,6 +10,7 @@ export type Product = {
   price: number;
   stock: number;
   image: string;
+  imagePublicId?: string;
   alt: string;
   color: string;
   badge: string;
@@ -32,6 +33,8 @@ export function isProduct(value: unknown): value is Product {
     typeof product.stock === "number" &&
     Number.isInteger(product.stock) &&
     typeof product.image === "string" &&
+    (product.imagePublicId === undefined ||
+      typeof product.imagePublicId === "string") &&
     typeof product.alt === "string" &&
     typeof product.color === "string" &&
     typeof product.badge === "string" &&

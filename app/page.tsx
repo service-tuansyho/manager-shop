@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   isProductList,
   productCategories,
@@ -21,13 +21,75 @@ type Order = {
   color: string;
 };
 
+type ManagedImage = {
+  publicId: string;
+  secureUrl: string;
+  width: number;
+  height: number;
+  format: string;
+  bytes: number;
+  createdAt: string;
+};
+
+type ManagedImagePage = {
+  images: ManagedImage[];
+  nextCursor: string | null;
+};
+
 const productTones = ["peach", "lavender", "mint", "blue", "yellow"];
+const allowedImageTypes = ["image/jpeg", "image/png", "image/webp", "image/avif", "image/gif"];
 
 const productInitials = (name: string) =>
   name.split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase();
 
 const productTone = (id: string) =>
   productTones[id.charCodeAt(0) % productTones.length];
+
+function isManagedImage(value: unknown): value is ManagedImage {
+  if (!value || typeof value !== "object") return false;
+  const image = value as Record<string, unknown>;
+  return (
+    typeof image.publicId === "string" &&
+    typeof image.secureUrl === "string" &&
+    typeof image.width === "number" &&
+    typeof image.height === "number" &&
+    typeof image.format === "string" &&
+    typeof image.bytes === "number" &&
+    typeof image.createdAt === "string"
+  );
+}
+
+function isManagedImagePage(value: unknown): value is ManagedImagePage {
+  if (!value || typeof value !== "object") return false;
+  const page = value as Record<string, unknown>;
+  return (
+    Array.isArray(page.images) &&
+    page.images.every(isManagedImage) &&
+    (typeof page.nextCursor === "string" || page.nextCursor === null)
+  );
+}
+
+async function requestImagePage(cursor?: string): Promise<ManagedImagePage> {
+  const query = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";
+  const response = await fetch(`/api/images${query}`, { cache: "no-store" });
+  const result: unknown = await response.json();
+  if (!response.ok) {
+    const message =
+      result && typeof result === "object" && "error" in result
+        ? String(result.error)
+        : "Could not load Cloudinary images.";
+    throw new Error(message);
+  }
+  if (!isManagedImagePage(result)) {
+    throw new Error("Cloudinary returned an invalid image list.");
+  }
+  return result;
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
 
 const initialOrders: Order[] = [
   { id: "#1048", customer: "Olivia Martin", date: "Today, 10:42 AM", items: 2, total: 56, status: "Processing", initials: "OM", color: "peach" },
@@ -45,6 +107,7 @@ function Icon({ name }: { name: string }) {
     grid: <><rect x="3" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="14" width="7" height="7" rx="1.5" /><rect x="3" y="14" width="7" height="7" rx="1.5" /></>,
     box: <><path d="m12 3 9 5-9 5-9-5 9-5Z" /><path d="m3 8 9 5 9-5M3 8v9l9 5 9-5V8M12 13v9" /></>,
     cart: <><path d="M3 3h2l2.2 11.2a2 2 0 0 0 2 1.6h8.7a2 2 0 0 0 2-1.6L21 8H6" /><circle cx="10" cy="20" r="1" /><circle cx="18" cy="20" r="1" /></>,
+    image: <><rect x="3" y="3" width="18" height="18" rx="2" /><circle cx="8.5" cy="8.5" r="1.5" /><path d="m21 15-5-5L5 21" /></>,
     chart: <><path d="M3 3v18h18" /><path d="m7 14 4-4 4 3 6-7" /></>,
     settings: <><circle cx="12" cy="12" r="3" /><path d="m19.4 15 .1.1 1.4 1.1-1.4 2.4-1.7-.7a8 8 0 0 1-1.7 1l-.3 1.8h-2.8l-.3-1.8a8 8 0 0 1-1.7-1l-1.7.7-1.4-2.4 1.4-1.1a7 7 0 0 1 0-2l-1.4-1.1 1.4-2.4 1.7.7a8 8 0 0 1 1.7-1l.3-1.8h2.8l.3 1.8a8 8 0 0 1 1.7 1l1.7-.7 1.4 2.4-1.4 1.1a7 7 0 0 1 0 2Z" /></>,
     search: <><circle cx="11" cy="11" r="7" /><path d="m20 20-4-4" /></>,
@@ -74,9 +137,26 @@ export default function Home() {
   const [productStock, setProductStock] = useState("");
   const [productColor, setProductColor] = useState("");
   const [productImage, setProductImage] = useState("");
+  const [productImageFile, setProductImageFile] = useState<File | null>(null);
+  const [productImagePreview, setProductImagePreview] = useState("");
   const [productDescription, setProductDescription] = useState("");
   const [saveError, setSaveError] = useState("");
   const [savingProduct, setSavingProduct] = useState(false);
+  const productImageInput = useRef<HTMLInputElement>(null);
+  const productImagePreviewUrl = useRef("");
+  const [images, setImages] = useState<ManagedImage[]>([]);
+  const [nextImageCursor, setNextImageCursor] = useState<string | null>(null);
+  const [loadingImages, setLoadingImages] = useState(false);
+  const [loadingMoreImages, setLoadingMoreImages] = useState(false);
+  const [imageError, setImageError] = useState("");
+  const [imageNotice, setImageNotice] = useState("");
+  const [galleryFile, setGalleryFile] = useState<File | null>(null);
+  const [galleryPreview, setGalleryPreview] = useState("");
+  const [uploadingImage, setUploadingImage] = useState(false);
+  const [deletingImageId, setDeletingImageId] = useState<string | null>(null);
+  const [copiedImageId, setCopiedImageId] = useState<string | null>(null);
+  const galleryFileInput = useRef<HTMLInputElement>(null);
+  const galleryPreviewUrl = useRef("");
 
   useEffect(() => {
     let active = true;
@@ -116,6 +196,15 @@ export default function Home() {
     };
   }, []);
 
+  useEffect(() => () => {
+    if (productImagePreviewUrl.current) {
+      URL.revokeObjectURL(productImagePreviewUrl.current);
+    }
+    if (galleryPreviewUrl.current) {
+      URL.revokeObjectURL(galleryPreviewUrl.current);
+    }
+  }, []);
+
   const filteredProducts = useMemo(() => products.filter((product) =>
     `${product.name} ${product.sku} ${product.category}`.toLowerCase().includes(search.toLowerCase())
   ), [products, search]);
@@ -129,23 +218,198 @@ export default function Home() {
   const inStock = products.filter((product) => product.stock > 0).length;
   const section = activeSection;
 
+  async function loadImagePage(cursor?: string, append = false) {
+    if (append) setLoadingMoreImages(true);
+    else setLoadingImages(true);
+    setImageError("");
+    try {
+      const page = await requestImagePage(cursor);
+      setImages((current) => append ? [...current, ...page.images] : page.images);
+      setNextImageCursor(page.nextCursor);
+    } catch (error) {
+      setImageError(
+        error instanceof Error ? error.message : "Could not load Cloudinary images.",
+      );
+    } finally {
+      setLoadingImages(false);
+      setLoadingMoreImages(false);
+    }
+  }
+
+  function chooseGalleryImage(file: File | null) {
+    if (galleryPreviewUrl.current) {
+      URL.revokeObjectURL(galleryPreviewUrl.current);
+      galleryPreviewUrl.current = "";
+    }
+    setGalleryFile(file);
+    if (file) {
+      const previewUrl = URL.createObjectURL(file);
+      galleryPreviewUrl.current = previewUrl;
+      setGalleryPreview(previewUrl);
+    } else {
+      setGalleryPreview("");
+    }
+  }
+
+  function handleGalleryFileChange(event: React.ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0] ?? null;
+    setImageNotice("");
+    setImageError("");
+    if (!file) return;
+    chooseGalleryImage(null);
+    if (file.size === 0 || file.size > 10 * 1024 * 1024) {
+      setImageError("Choose an image smaller than 10 MB.");
+      return;
+    }
+    if (!allowedImageTypes.includes(file.type)) {
+      setImageError("Use a JPG, PNG, WebP, AVIF, or GIF image.");
+      return;
+    }
+    chooseGalleryImage(file);
+  }
+
+  async function uploadGalleryImage() {
+    if (!galleryFile) return;
+    setUploadingImage(true);
+    setImageError("");
+    setImageNotice("");
+    try {
+      const formData = new FormData();
+      formData.set("file", galleryFile);
+      const response = await fetch("/api/images", {
+        method: "POST",
+        body: formData,
+      });
+      const result: unknown = await response.json();
+      if (!response.ok) {
+        const message =
+          result && typeof result === "object" && "error" in result
+            ? String(result.error)
+            : "Could not upload the image.";
+        throw new Error(message);
+      }
+      if (!isManagedImage(result)) {
+        throw new Error("Cloudinary returned invalid image details.");
+      }
+      setImages((current) => [
+        result,
+        ...current.filter((image) => image.publicId !== result.publicId),
+      ]);
+      chooseGalleryImage(null);
+      if (galleryFileInput.current) galleryFileInput.current.value = "";
+      setImageNotice("Image uploaded to Cloudinary.");
+    } catch (error) {
+      setImageError(
+        error instanceof Error ? error.message : "Could not upload the image.",
+      );
+    } finally {
+      setUploadingImage(false);
+    }
+  }
+
+  async function deleteGalleryImage(image: ManagedImage) {
+    const isInUse = products.some(
+      (product) =>
+        product.imagePublicId === image.publicId ||
+        product.image === image.secureUrl,
+    );
+    if (isInUse || !window.confirm(`Delete ${image.publicId}? This cannot be undone.`)) {
+      return;
+    }
+    setDeletingImageId(image.publicId);
+    setImageError("");
+    setImageNotice("");
+    try {
+      const response = await fetch("/api/images", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          publicId: image.publicId,
+          secureUrl: image.secureUrl,
+        }),
+      });
+      const result: unknown = await response.json();
+      if (!response.ok) {
+        const message =
+          result && typeof result === "object" && "error" in result
+            ? String(result.error)
+            : "Could not delete the image.";
+        throw new Error(message);
+      }
+      setImages((current) =>
+        current.filter((currentImage) => currentImage.publicId !== image.publicId),
+      );
+      setImageNotice("Image deleted from Cloudinary.");
+    } catch (error) {
+      setImageError(
+        error instanceof Error ? error.message : "Could not delete the image.",
+      );
+    } finally {
+      setDeletingImageId(null);
+    }
+  }
+
+  async function copyImageUrl(image: ManagedImage) {
+    try {
+      await navigator.clipboard.writeText(image.secureUrl);
+      setCopiedImageId(image.publicId);
+      window.setTimeout(() => setCopiedImageId(null), 1800);
+    } catch {
+      setImageError("Could not copy the image URL. Check clipboard permissions.");
+    }
+  }
+
+  function chooseProductImage(file: File | null) {
+    if (productImagePreviewUrl.current) {
+      URL.revokeObjectURL(productImagePreviewUrl.current);
+      productImagePreviewUrl.current = "";
+    }
+    setProductImageFile(file);
+    if (file) {
+      const previewUrl = URL.createObjectURL(file);
+      productImagePreviewUrl.current = previewUrl;
+      setProductImagePreview(previewUrl);
+    } else {
+      setProductImagePreview("");
+    }
+  }
+
+  function resetProductForm() {
+    setProductName("");
+    setProductCategory("Tops");
+    setProductPrice("");
+    setProductStock("");
+    setProductColor("");
+    setProductImage("");
+    setProductDescription("");
+    setSaveError("");
+    chooseProductImage(null);
+    if (productImageInput.current) productImageInput.current.value = "";
+  }
+
+  function closeProductForm() {
+    resetProductForm();
+    setShowProductForm(false);
+  }
+
   async function addProduct(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setSavingProduct(true);
     setSaveError("");
     try {
+      const formData = new FormData();
+      formData.set("name", productName);
+      formData.set("category", productCategory);
+      formData.set("price", productPrice);
+      formData.set("stock", productStock);
+      formData.set("color", productColor);
+      formData.set("image", productImage);
+      formData.set("description", productDescription);
+      if (productImageFile) formData.set("imageFile", productImageFile);
+
       const response = await fetch("/api/products", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name: productName,
-          category: productCategory,
-          price: Number(productPrice),
-          stock: Number(productStock),
-          color: productColor,
-          image: productImage,
-          description: productDescription,
-        }),
+        body: formData,
       });
       const result: unknown = await response.json();
       if (!response.ok) {
@@ -159,13 +423,7 @@ export default function Home() {
         throw new Error("The saved product response has an invalid format.");
       }
       setProducts(result);
-      setProductName("");
-      setProductCategory("Tops");
-      setProductPrice("");
-      setProductStock("");
-      setProductColor("");
-      setProductImage("");
-      setProductDescription("");
+      resetProductForm();
       setShowProductForm(false);
       setActiveSection("Products");
     } catch (error) {
@@ -201,9 +459,10 @@ export default function Home() {
             ["Overview", "grid"],
             ["Products", "box"],
             ["Orders", "cart"],
+            ["Images", "image"],
             ["Analytics", "chart"],
           ].map(([label, icon]) => (
-            <button key={label} className={`nav-item ${activeSection === label ? "active" : ""}`} onClick={() => { setActiveSection(label); setSearch(""); }}>
+            <button key={label} className={`nav-item ${activeSection === label ? "active" : ""}`} onClick={() => { setActiveSection(label); setSearch(""); if (label === "Images") void loadImagePage(); }}>
               <Icon name={icon} /><span>{label}</span>
               {label === "Orders" && <span className="nav-count">8</span>}
             </button>
@@ -233,11 +492,11 @@ export default function Home() {
         <div className="content">
           <div className="page-heading">
             <div>
-              <p className="eyebrow">{section === "Overview" ? "YOUR STORE AT A GLANCE" : "STORE MANAGEMENT"}</p>
+              <p className="eyebrow">{section === "Overview" ? "YOUR STORE AT A GLANCE" : section === "Images" ? "CLOUDINARY LIBRARY" : "STORE MANAGEMENT"}</p>
               <h1>{section === "Overview" ? "Good morning, Alex" : section}</h1>
-              <p className="heading-subtitle">{section === "Overview" ? "Here’s what’s happening with your store today." : section === "Products" ? "Keep your catalog organized and up to date." : "Track and fulfill your customer orders."}</p>
+              <p className="heading-subtitle">{section === "Overview" ? "Here’s what’s happening with your store today." : section === "Products" ? "Keep your catalog organized and up to date." : section === "Images" ? "Upload, browse, copy, and remove your product images." : "Track and fulfill your customer orders."}</p>
             </div>
-            <button className="primary-button" onClick={() => { setProductName(""); setProductCategory("Tops"); setProductPrice(""); setProductStock(""); setProductColor(""); setProductImage(""); setProductDescription(""); setSaveError(""); setShowProductForm(true); }}><Icon name="plus" /> Add product</button>
+            {section === "Images" ? <button className="primary-button" onClick={() => galleryFileInput.current?.click()}><Icon name="plus" /> Upload image</button> : <button className="primary-button" onClick={() => { resetProductForm(); setShowProductForm(true); }}><Icon name="plus" /> Add product</button>}
           </div>
 
           {(section === "Overview" || section === "Products") && (
@@ -330,22 +589,65 @@ export default function Home() {
             <div className="table-footer"><span>Showing {filteredProducts.length} of {products.length} products</span><span className="table-tip">Products are saved to both project content folders.</span></div>
           </section>}
 
+          {section === "Images" && <section className="image-library">
+            <div className="image-library-heading">
+              <div><h2>Cloudinary library <span className="result-count">{images.length}</span></h2><p>Images in manager-shop/products. Product images in use cannot be deleted.</p></div>
+              <button className="secondary-button" disabled={loadingImages} onClick={() => void loadImagePage()}>{loadingImages ? "Refreshing..." : "Refresh"}</button>
+            </div>
+            <div className="image-upload-panel">
+              <div className="image-upload-copy"><h3>Upload an image</h3><p>JPG, PNG, WebP, AVIF, or GIF · up to 10 MB</p></div>
+              <div className="image-upload-controls">
+                <input ref={galleryFileInput} type="file" accept="image/jpeg,image/png,image/webp,image/avif,image/gif" aria-label="Choose image to upload" onChange={handleGalleryFileChange} />
+                <button className="primary-button" disabled={!galleryFile || uploadingImage} onClick={() => void uploadGalleryImage()}><Icon name="plus" /> {uploadingImage ? "Uploading..." : "Upload to Cloudinary"}</button>
+              </div>
+              {galleryFile && <div className="selected-image">
+                <div className="selected-image-preview" role="img" aria-label={`Preview of ${galleryFile.name}`} style={{ backgroundImage: `url("${galleryPreview}")` }} />
+                <div className="selected-image-copy"><strong>{galleryFile.name}</strong><span>{formatBytes(galleryFile.size)}</span></div>
+                <button className="text-button" disabled={uploadingImage} onClick={() => { chooseGalleryImage(null); if (galleryFileInput.current) galleryFileInput.current.value = ""; }}>Remove</button>
+              </div>}
+            </div>
+            {imageNotice && <p className="image-feedback success-feedback" role="status">{imageNotice}</p>}
+            {imageError && <p className="image-feedback error-feedback" role="alert">{imageError}</p>}
+            {loadingImages && images.length === 0 ? <div className="image-empty-state">Loading Cloudinary images…</div> : images.length > 0 ? <div className="image-grid">
+              {images.map((image) => {
+                const isInUse = products.some((product) => product.imagePublicId === image.publicId || product.image === image.secureUrl);
+                return <article className="image-card" key={image.publicId}>
+                  <div className="image-card-preview" role="img" aria-label={`Image ${image.publicId}`} style={{ backgroundImage: `url("${image.secureUrl}")` }} />
+                  <div className="image-card-body">
+                    <strong title={image.publicId}>{image.publicId.split("/").at(-1)}</strong>
+                    <span>{image.width} × {image.height} · {image.format.toUpperCase()} · {formatBytes(image.bytes)}</span>
+                    <span>{new Date(image.createdAt).toLocaleDateString()}</span>
+                    {isInUse && <span className="image-in-use">Used by a product</span>}
+                    <div className="image-card-actions">
+                      <button className="secondary-button" onClick={() => void copyImageUrl(image)}>{copiedImageId === image.publicId ? "Copied" : "Copy URL"}</button>
+                      <button className="delete-image-button" disabled={isInUse || deletingImageId === image.publicId} title={isInUse ? "Change the product image before deleting this asset" : "Delete image"} onClick={() => void deleteGalleryImage(image)}>{deletingImageId === image.publicId ? "Deleting..." : "Delete"}</button>
+                    </div>
+                  </div>
+                </article>;
+              })}
+            </div> : !imageError && !loadingImages ? <div className="image-empty-state">No images found. Upload your first image to get started.</div> : null}
+            {nextImageCursor && <div className="image-pagination"><button className="secondary-button" disabled={loadingMoreImages} onClick={() => void loadImagePage(nextImageCursor, true)}>{loadingMoreImages ? "Loading..." : "Load more images"}</button></div>}
+          </section>}
+
           {section === "Analytics" && <div className="placeholder-card"><div className="placeholder-symbol"><Icon name="chart" /></div><h2>Analytics are on the way</h2><p>Your store performance insights will live here. For now, keep an eye on sales and orders from your overview.</p><button className="secondary-button" onClick={() => setActiveSection("Overview")}>Back to overview</button></div>}
           {section === "Settings" && <div className="placeholder-card"><div className="placeholder-symbol"><Icon name="settings" /></div><h2>Store settings</h2><p>Store profile and preferences will be available here soon.</p><button className="secondary-button" onClick={() => setActiveSection("Overview")}>Back to overview</button></div>}
         </div>
       </section>
 
-      {showProductForm && <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !savingProduct) setShowProductForm(false); }}>
+      {showProductForm && <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !savingProduct) closeProductForm(); }}>
         <form className="product-modal" onSubmit={addProduct}>
-          <div className="modal-heading"><div><p className="eyebrow">PRODUCT CATALOG</p><h2>Add a product</h2></div><button type="button" className="modal-close" aria-label="Close dialog" disabled={savingProduct} onClick={() => setShowProductForm(false)}>×</button></div>
+          <div className="modal-heading"><div><p className="eyebrow">PRODUCT CATALOG</p><h2>Add a product</h2></div><button type="button" className="modal-close" aria-label="Close dialog" disabled={savingProduct} onClick={closeProductForm}>×</button></div>
           <label>Product name<input autoFocus required value={productName} onChange={(event) => setProductName(event.target.value)} placeholder="e.g. Handmade ceramic bowl" /></label>
           <div className="form-row"><label>Category<select required value={productCategory} onChange={(event) => { const selected = productCategories.find((category) => category === event.target.value); if (selected) setProductCategory(selected); }}>{productCategories.map((category) => <option key={category}>{category}</option>)}</select></label><label>Price (USD)<input type="number" min="0" max="1000000" step="0.01" required value={productPrice} onChange={(event) => setProductPrice(event.target.value)} placeholder="0.00" /></label></div>
           <div className="form-row"><label>Stock quantity<input type="number" min="0" max="10000000" step="1" required value={productStock} onChange={(event) => setProductStock(event.target.value)} placeholder="0" /></label><label>Color<input maxLength={60} value={productColor} onChange={(event) => setProductColor(event.target.value)} placeholder="e.g. Oat" /></label></div>
-          <label>Image URL<input type="url" value={productImage} onChange={(event) => setProductImage(event.target.value)} placeholder="Optional — uses a placeholder if empty" /></label>
+          <label>Upload image to Cloudinary<input ref={productImageInput} type="file" accept="image/jpeg,image/png,image/webp,image/avif,image/gif" onChange={(event) => { const file = event.target.files?.[0] ?? null; if (!file) return; if (file.size > 10 * 1024 * 1024) { setSaveError("Choose an image smaller than 10 MB."); return; } if (!["image/jpeg", "image/png", "image/webp", "image/avif", "image/gif"].includes(file.type)) { setSaveError("Use a JPG, PNG, WebP, AVIF, or GIF image."); return; } setSaveError(""); chooseProductImage(file); }} /></label>
+          {productImagePreview && <div className="image-preview" role="img" aria-label={`Preview of ${productImageFile?.name ?? "selected product image"}`} style={{ backgroundImage: `url("${productImagePreview}")` }} />}
+          <p className="modal-note">Uploads use server-only Cloudinary credentials. The selected file is uploaded when you save the product.</p>
+          <label>Image URL (optional; uploaded file takes priority)<input type="url" value={productImage} onChange={(event) => setProductImage(event.target.value)} placeholder="Optional — uses a placeholder if empty" /></label>
           <label>Description<textarea rows={3} maxLength={2000} value={productDescription} onChange={(event) => setProductDescription(event.target.value)} placeholder="Describe the product for your storefront" /></label>
           <p className="modal-note">Saves to manager-shop/content/products.json and shop/src/content/products.json.</p>
           {saveError && <p className="form-error" role="alert">{saveError}</p>}
-          <div className="modal-actions"><button type="button" className="secondary-button" disabled={savingProduct} onClick={() => setShowProductForm(false)}>Cancel</button><button type="submit" className="primary-button" disabled={savingProduct}><Icon name="plus" /> {savingProduct ? "Saving..." : "Save product"}</button></div>
+          <div className="modal-actions"><button type="button" className="secondary-button" disabled={savingProduct} onClick={closeProductForm}>Cancel</button><button type="submit" className="primary-button" disabled={savingProduct}><Icon name="plus" /> {savingProduct ? "Saving..." : "Save product"}</button></div>
         </form>
       </div>}
     </main>

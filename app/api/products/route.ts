@@ -13,6 +13,12 @@ import {
   type Product,
   type ProductCategory,
 } from "@/lib/products";
+import {
+  CloudinaryConfigurationError,
+  CloudinaryImageValidationError,
+  uploadImageToCloudinary,
+} from "@/lib/cloudinary";
+import { isLocalSameOriginRequest } from "@/lib/local-request";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -24,6 +30,8 @@ const shopProductsFile = path.resolve(
 );
 
 let writeQueue: Promise<void> = Promise.resolve();
+const maxImageBytes = 10 * 1024 * 1024;
+const maxFormBytes = maxImageBytes + 64 * 1024;
 
 function serializeWrite<T>(operation: () => Promise<T>): Promise<T> {
   const result = writeQueue.then(operation, operation);
@@ -111,26 +119,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
 
-function isLocalSameOriginRequest(request: Request): boolean {
-  const origin = request.headers.get("origin");
-  if (!origin) return false;
-
-  try {
-    const requestUrl = new URL(request.url);
-    const originUrl = new URL(origin);
-    const requestHost = request.headers.get("host");
-    if (!requestHost) return false;
-    const hostUrl = new URL(`${requestUrl.protocol}//${requestHost}`);
-    const localHosts = new Set(["localhost", "127.0.0.1", "::1"]);
-    return (
-      localHosts.has(hostUrl.hostname) &&
-      originUrl.origin === hostUrl.origin
-    );
-  } catch {
-    return false;
-  }
-}
-
 function validateInput(value: unknown):
   | { input: { name: string; category: ProductCategory; price: number; stock: number; color: string; image: string; description: string } }
   | { error: string } {
@@ -214,28 +202,89 @@ export async function POST(request: Request) {
     );
   }
 
-  if (!request.headers.get("content-type")?.includes("application/json")) {
+  const contentType = request.headers.get("content-type") ?? "";
+  const isMultipart = contentType.includes("multipart/form-data");
+  const isJson = contentType.includes("application/json");
+  if (!isMultipart && !isJson) {
     return Response.json(
-      { error: "Send product details as JSON." },
+      { error: "Send product details as JSON or multipart form data." },
       { status: 415 },
     );
   }
 
   const contentLength = Number(request.headers.get("content-length") ?? 0);
-  if (contentLength > 16_384) {
-    return Response.json({ error: "Product details are too large." }, { status: 413 });
+  if (contentLength > (isMultipart ? maxFormBytes : 16_384)) {
+    return Response.json({ error: "Product details or image are too large." }, { status: 413 });
   }
 
   let body: unknown;
-  try {
-    body = await request.json();
-  } catch {
-    return Response.json({ error: "Product details are not valid JSON." }, { status: 400 });
+  let imageFile: File | null = null;
+  if (isMultipart) {
+    try {
+      const formData = await request.formData();
+      const readText = (key: string) => {
+        const value = formData.get(key);
+        return typeof value === "string" ? value : "";
+      };
+      const fileEntry = formData.get("imageFile");
+      if (typeof File !== "undefined" && fileEntry instanceof File && fileEntry.size > 0) {
+        imageFile = fileEntry;
+      } else if (typeof fileEntry === "string" && fileEntry) {
+        return Response.json({ error: "The selected image file is invalid." }, { status: 400 });
+      }
+      body = {
+        name: readText("name"),
+        category: readText("category"),
+        price: readText("price") === "" ? Number.NaN : Number(readText("price")),
+        stock: readText("stock") === "" ? Number.NaN : Number(readText("stock")),
+        color: readText("color"),
+        image: readText("image"),
+        description: readText("description"),
+      };
+    } catch {
+      return Response.json({ error: "Product form data could not be read." }, { status: 400 });
+    }
+  } else {
+    try {
+      body = await request.json();
+    } catch {
+      return Response.json({ error: "Product details are not valid JSON." }, { status: 400 });
+    }
   }
 
   const validated = validateInput(body);
   if ("error" in validated) {
     return Response.json({ error: validated.error }, { status: 400 });
+  }
+
+  let productImage = validated.input.image;
+  let productImagePublicId: string | undefined;
+  if (imageFile) {
+    try {
+      const uploadedImage = await uploadImageToCloudinary(imageFile);
+      productImage = uploadedImage.secureUrl;
+      productImagePublicId = uploadedImage.publicId;
+    } catch (error) {
+      console.error("Cloudinary image upload failed.", error);
+      return Response.json(
+        {
+          error:
+            error instanceof CloudinaryConfigurationError
+              ? error.message
+              : error instanceof Error
+                ? `Image upload failed: ${error.message}`
+                : "Image upload failed. Try again.",
+        },
+        {
+          status:
+            error instanceof CloudinaryConfigurationError
+              ? 503
+              : error instanceof CloudinaryImageValidationError
+                ? 400
+                : 502,
+        },
+      );
+    }
   }
 
   try {
@@ -251,6 +300,10 @@ export async function POST(request: Request) {
 
       const product: Product = {
         ...validated.input,
+        image: productImage,
+        ...(productImagePublicId
+          ? { imagePublicId: productImagePublicId }
+          : {}),
         id,
         sku: `APP-${String(currentProducts.length + 1).padStart(3, "0")}`,
         alt: validated.input.name,
