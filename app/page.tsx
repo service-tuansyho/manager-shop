@@ -7,6 +7,11 @@ import {
   type Product,
   type ProductCategory,
 } from "@/lib/products";
+import {
+  isSavedDesign,
+  isSavedDesignList,
+  type SavedDesign,
+} from "@/lib/designs";
 
 type OrderStatus = "Processing" | "Shipped" | "Delivered";
 
@@ -38,6 +43,138 @@ type ManagedImagePage = {
 
 const productTones = ["peach", "lavender", "mint", "blue", "yellow"];
 const allowedImageTypes = ["image/jpeg", "image/png", "image/webp", "image/avif", "image/gif"];
+const maxDesignerImageBytes = 10 * 1024 * 1024;
+const designerBackgrounds = ["#f1e9dc", "#e4ece5", "#e5e9f4", "#f0e2e0", "#25283a"];
+const designerAccents = ["#6f79df", "#bd795b", "#5a8b70", "#c4849b", "#e2b96f"];
+
+type DesignerPalette = {
+  background: string;
+  accent: string;
+};
+
+function drawProductArt(
+  canvas: HTMLCanvasElement,
+  title: string,
+  subtitle: string,
+  palette: DesignerPalette,
+  imageUrl: string,
+  image: HTMLImageElement | null,
+) {
+  const context = canvas.getContext("2d");
+  if (!context) return;
+
+  const width = 1200;
+  const height = 1200;
+  canvas.width = width;
+  canvas.height = height;
+
+  context.fillStyle = palette.background;
+  context.fillRect(0, 0, width, height);
+
+  const backgroundRgb = palette.background.match(/^#([0-9a-f]{6})$/i)?.[1];
+  const backgroundLuminance = backgroundRgb
+    ? (Number.parseInt(backgroundRgb.slice(0, 2), 16) * 299 +
+        Number.parseInt(backgroundRgb.slice(2, 4), 16) * 587 +
+        Number.parseInt(backgroundRgb.slice(4, 6), 16) * 114) /
+      1000
+    : 255;
+  const isDark = backgroundLuminance < 130;
+  const foreground = isDark ? "#fffaf2" : "#292b36";
+  const quietForeground = isDark ? "#e5e1dc" : "#6e6c6a";
+  const decor = context.createRadialGradient(930, 330, 10, 930, 330, 520);
+  decor.addColorStop(0, `${palette.accent}48`);
+  decor.addColorStop(1, `${palette.accent}00`);
+  context.fillStyle = decor;
+  context.fillRect(400, 0, 800, 850);
+
+  context.fillStyle = foreground;
+  context.font = "600 21px 'DM Sans', Arial, sans-serif";
+  context.textAlign = "left";
+  context.fillText("SUNDAY SUPPLY", 82, 91);
+  context.fillStyle = palette.accent;
+  context.fillRect(82, 117, 52, 5);
+
+  if (image && imageUrl) {
+    const maxWidth = 740;
+    const maxHeight = 690;
+    const scale = Math.min(maxWidth / image.naturalWidth, maxHeight / image.naturalHeight);
+    const imageWidth = image.naturalWidth * scale;
+    const imageHeight = image.naturalHeight * scale;
+    const x = (width - imageWidth) / 2;
+    const y = 155 + (690 - imageHeight) / 2;
+
+    context.save();
+    context.shadowColor = "#1f21331c";
+    context.shadowBlur = 35;
+    context.shadowOffsetY = 18;
+    context.drawImage(image, x, y, imageWidth, imageHeight);
+    context.restore();
+  } else {
+    context.fillStyle = `${palette.accent}18`;
+    context.beginPath();
+    context.arc(600, 465, 240, 0, Math.PI * 2);
+    context.fill();
+    context.strokeStyle = `${palette.accent}55`;
+    context.lineWidth = 4;
+    context.setLineDash([12, 12]);
+    context.beginPath();
+    context.arc(600, 465, 188, 0, Math.PI * 2);
+    context.stroke();
+    context.setLineDash([]);
+    context.fillStyle = palette.accent;
+    context.font = "500 24px 'DM Sans', Arial, sans-serif";
+    context.textAlign = "center";
+    context.fillText("ADD A PRODUCT IMAGE", 600, 470);
+  }
+
+  context.textAlign = "left";
+  context.fillStyle = palette.accent;
+  context.font = "700 18px 'DM Sans', Arial, sans-serif";
+  context.fillText("THE EVERYDAY COLLECTION", 82, 900);
+  context.fillStyle = foreground;
+  context.font = "700 66px Manrope, Arial, sans-serif";
+  const rawTitle = title.trim() || "Your product title";
+  const safeTitle =
+    rawTitle.length > 44 ? `${rawTitle.slice(0, 41).trimEnd()}…` : rawTitle;
+  const titleWords = safeTitle.split(/\s+/);
+  let titleLine = "";
+  let titleY = 984;
+  for (const word of titleWords) {
+    const nextLine = titleLine ? `${titleLine} ${word}` : word;
+    if (context.measureText(nextLine).width > 1020 && titleLine) {
+      context.fillText(titleLine, 82, titleY);
+      titleLine = word;
+      titleY += 76;
+    } else {
+      titleLine = nextLine;
+    }
+  }
+  if (titleLine) {
+    if (context.measureText(titleLine).width > 1020) {
+      while (
+        titleLine.length > 1 &&
+        context.measureText(`${titleLine}…`).width > 1020
+      ) {
+        titleLine = titleLine.slice(0, -1);
+      }
+      titleLine += "…";
+    }
+    context.fillText(titleLine, 82, titleY);
+  }
+
+  context.fillStyle = quietForeground;
+  context.font = "400 27px 'DM Sans', Arial, sans-serif";
+  const safeSubtitle = subtitle.trim() || "A little detail makes it yours.";
+  context.fillText(
+    safeSubtitle.slice(0, 58),
+    84,
+    Math.min(titleY + 53, 1128),
+  );
+}
+
+function isSavedDesignListResponse(value: unknown): value is SavedDesign[] {
+  return isSavedDesignList(value);
+}
 
 const productInitials = (name: string) =>
   name.split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase();
@@ -157,6 +294,22 @@ export default function Home() {
   const [copiedImageId, setCopiedImageId] = useState<string | null>(null);
   const galleryFileInput = useRef<HTMLInputElement>(null);
   const galleryPreviewUrl = useRef("");
+  const [designerTitle, setDesignerTitle] = useState("Everyday, made better");
+  const [designerSubtitle, setDesignerSubtitle] = useState("Thoughtful pieces for every day.");
+  const [designerBackground, setDesignerBackground] = useState(designerBackgrounds[0]);
+  const [designerAccent, setDesignerAccent] = useState(designerAccents[0]);
+  const [designerImageUrl, setDesignerImageUrl] = useState("");
+  const [designerImageName, setDesignerImageName] = useState("");
+  const [designerImageError, setDesignerImageError] = useState("");
+  const [designerSaveError, setDesignerSaveError] = useState("");
+  const [savingDesign, setSavingDesign] = useState(false);
+  const [savedDesigns, setSavedDesigns] = useState<SavedDesign[]>([]);
+  const [loadingDesigns, setLoadingDesigns] = useState(false);
+  const [designsError, setDesignsError] = useState("");
+  const [deletingDesignId, setDeletingDesignId] = useState<string | null>(null);
+  const designerCanvas = useRef<HTMLCanvasElement>(null);
+  const designerImageInput = useRef<HTMLInputElement>(null);
+  const designerImageUrlRef = useRef("");
 
   useEffect(() => {
     let active = true;
@@ -203,7 +356,55 @@ export default function Home() {
     if (galleryPreviewUrl.current) {
       URL.revokeObjectURL(galleryPreviewUrl.current);
     }
+    if (designerImageUrlRef.current) {
+      URL.revokeObjectURL(designerImageUrlRef.current);
+    }
   }, []);
+
+  useEffect(() => {
+    const canvas = designerCanvas.current;
+    if (!canvas) return;
+    if (!designerImageUrl) {
+      drawProductArt(
+        canvas,
+        designerTitle,
+        designerSubtitle,
+        { background: designerBackground, accent: designerAccent },
+        "",
+        null,
+      );
+      return;
+    }
+
+    let active = true;
+    const image = new Image();
+    image.onload = () => {
+      if (!active) return;
+      drawProductArt(
+        canvas,
+        designerTitle,
+        designerSubtitle,
+        { background: designerBackground, accent: designerAccent },
+        designerImageUrl,
+        image,
+      );
+    };
+    image.onerror = () => {
+      if (active) setDesignerImageError("Could not load this product image.");
+    };
+    image.src = designerImageUrl;
+    return () => {
+      active = false;
+      image.onload = null;
+      image.onerror = null;
+    };
+  }, [
+    designerAccent,
+    designerBackground,
+    designerImageUrl,
+    designerSubtitle,
+    designerTitle,
+  ]);
 
   const filteredProducts = useMemo(() => products.filter((product) =>
     `${product.name} ${product.sku} ${product.category}`.toLowerCase().includes(search.toLowerCase())
@@ -233,6 +434,144 @@ export default function Home() {
     } finally {
       setLoadingImages(false);
       setLoadingMoreImages(false);
+    }
+  }
+
+  async function loadSavedDesigns() {
+    setLoadingDesigns(true);
+    setDesignsError("");
+    try {
+      const response = await fetch("/api/designs", { cache: "no-store" });
+      const result: unknown = await response.json();
+      if (!response.ok) {
+        const message =
+          result && typeof result === "object" && "error" in result
+            ? String(result.error)
+            : "Could not load saved designs.";
+        throw new Error(message);
+      }
+      if (!isSavedDesignListResponse(result)) {
+        throw new Error("The saved design list has an invalid format.");
+      }
+      setSavedDesigns(result);
+    } catch (error) {
+      setDesignsError(
+        error instanceof Error ? error.message : "Could not load saved designs.",
+      );
+    } finally {
+      setLoadingDesigns(false);
+    }
+  }
+
+  function chooseDesignerImage(file: File | null) {
+    if (designerImageUrlRef.current) {
+      URL.revokeObjectURL(designerImageUrlRef.current);
+      designerImageUrlRef.current = "";
+    }
+    setDesignerImageError("");
+    if (!file) {
+      setDesignerImageUrl("");
+      setDesignerImageName("");
+      return;
+    }
+    if (file.size === 0 || file.size > maxDesignerImageBytes) {
+      setDesignerImageError("Choose an image smaller than 10 MB.");
+      if (designerImageInput.current) designerImageInput.current.value = "";
+      return;
+    }
+    if (!allowedImageTypes.includes(file.type)) {
+      setDesignerImageError("Use a JPG, PNG, WebP, AVIF, or GIF image.");
+      if (designerImageInput.current) designerImageInput.current.value = "";
+      return;
+    }
+    const url = URL.createObjectURL(file);
+    designerImageUrlRef.current = url;
+    setDesignerImageUrl(url);
+    setDesignerImageName(file.name);
+  }
+
+  function downloadProductArt() {
+    const canvas = designerCanvas.current;
+    if (!canvas) return;
+    const anchor = document.createElement("a");
+    anchor.download = `${designerTitle.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "product-design"}.png`;
+    anchor.href = canvas.toDataURL("image/png");
+    anchor.click();
+  }
+
+  async function saveProductArt() {
+    const canvas = designerCanvas.current;
+    const name = designerTitle.trim();
+    if (!canvas || !name) {
+      setDesignerSaveError("Add a title before saving your design.");
+      return;
+    }
+    setSavingDesign(true);
+    setDesignerSaveError("");
+    try {
+      const blob = await new Promise<Blob | null>((resolve) =>
+        canvas.toBlob(resolve, "image/png"),
+      );
+      if (!blob) throw new Error("Could not export the design as a PNG.");
+      const formData = new FormData();
+      formData.set("name", name);
+      formData.set("image", blob, "product-design.png");
+      const response = await fetch("/api/designs", {
+        method: "POST",
+        body: formData,
+      });
+      const result: unknown = await response.json();
+      if (!response.ok) {
+        const message =
+          result && typeof result === "object" && "error" in result
+            ? String(result.error)
+            : "Could not save your design.";
+        throw new Error(message);
+      }
+      if (!isSavedDesign(result)) {
+        throw new Error("The saved design response has an invalid format.");
+      }
+      setSavedDesigns((current) => [
+        result,
+        ...current.filter((design) => design.id !== result.id),
+      ]);
+      setDesignerSaveError("");
+    } catch (error) {
+      setDesignerSaveError(
+        error instanceof Error ? error.message : "Could not save your design.",
+      );
+    } finally {
+      setSavingDesign(false);
+    }
+  }
+
+  async function deleteSavedDesign(design: SavedDesign) {
+    if (!window.confirm(`Delete "${design.name}"? This cannot be undone.`)) {
+      return;
+    }
+    setDeletingDesignId(design.id);
+    setDesignsError("");
+    try {
+      const response = await fetch(`/api/designs/${design.id}`, {
+        method: "DELETE",
+      });
+      const result: unknown = await response.json();
+      if (!response.ok) {
+        const message =
+          result && typeof result === "object" && "error" in result
+            ? String(result.error)
+            : "Could not delete the design.";
+        throw new Error(message);
+      }
+      setSavedDesigns((current) =>
+        current.filter((savedDesign) => savedDesign.id !== design.id),
+      );
+    } catch (error) {
+      setDesignsError(
+        error instanceof Error ? error.message : "Could not delete the design.",
+      );
+    } finally {
+      setDeletingDesignId(null);
     }
   }
 
@@ -459,10 +798,11 @@ export default function Home() {
             ["Overview", "grid"],
             ["Products", "box"],
             ["Orders", "cart"],
+            ["Designer", "image"],
             ["Images", "image"],
             ["Analytics", "chart"],
           ].map(([label, icon]) => (
-            <button key={label} className={`nav-item ${activeSection === label ? "active" : ""}`} onClick={() => { setActiveSection(label); setSearch(""); if (label === "Images") void loadImagePage(); }}>
+            <button key={label} className={`nav-item ${activeSection === label ? "active" : ""}`} onClick={() => { setActiveSection(label); setSearch(""); if (label === "Images") { void loadImagePage(); void loadSavedDesigns(); } }}>
               <Icon name={icon} /><span>{label}</span>
               {label === "Orders" && <span className="nav-count">8</span>}
             </button>
@@ -492,11 +832,11 @@ export default function Home() {
         <div className="content">
           <div className="page-heading">
             <div>
-              <p className="eyebrow">{section === "Overview" ? "YOUR STORE AT A GLANCE" : section === "Images" ? "CLOUDINARY LIBRARY" : "STORE MANAGEMENT"}</p>
+              <p className="eyebrow">{section === "Overview" ? "YOUR STORE AT A GLANCE" : section === "Images" ? "IMAGE LIBRARY" : section === "Designer" ? "PRODUCT ART STUDIO" : "STORE MANAGEMENT"}</p>
               <h1>{section === "Overview" ? "Good morning, Alex" : section}</h1>
-              <p className="heading-subtitle">{section === "Overview" ? "Here’s what’s happening with your store today." : section === "Products" ? "Keep your catalog organized and up to date." : section === "Images" ? "Upload, browse, copy, and remove your product images." : "Track and fulfill your customer orders."}</p>
+              <p className="heading-subtitle">{section === "Overview" ? "Here’s what’s happening with your store today." : section === "Products" ? "Keep your catalog organized and up to date." : section === "Images" ? "Upload, browse, copy, and remove your product images." : section === "Designer" ? "Create a branded product graphic, preview it, and save it to your library." : "Track and fulfill your customer orders."}</p>
             </div>
-            {section === "Images" ? <button className="primary-button" onClick={() => galleryFileInput.current?.click()}><Icon name="plus" /> Upload image</button> : <button className="primary-button" onClick={() => { resetProductForm(); setShowProductForm(true); }}><Icon name="plus" /> Add product</button>}
+            {section === "Images" ? <button className="primary-button" onClick={() => galleryFileInput.current?.click()}><Icon name="plus" /> Upload image</button> : section !== "Designer" && <button className="primary-button" onClick={() => { resetProductForm(); setShowProductForm(true); }}><Icon name="plus" /> Add product</button>}
           </div>
 
           {(section === "Overview" || section === "Products") && (
@@ -589,7 +929,64 @@ export default function Home() {
             <div className="table-footer"><span>Showing {filteredProducts.length} of {products.length} products</span><span className="table-tip">Products are saved to both project content folders.</span></div>
           </section>}
 
+          {section === "Designer" && <section className="designer-layout">
+            <div className="designer-preview-panel">
+              <div className="designer-preview-heading"><div><h2>Live preview</h2><p>Square product artwork · 1200 × 1200 px</p></div><span className="preview-live"><i /> Live</span></div>
+              <div className="designer-canvas-wrap"><canvas ref={designerCanvas} className="designer-canvas" aria-label="Live preview of product artwork" /></div>
+              <div className="designer-actions">
+                <button className="secondary-button" onClick={downloadProductArt}>Download PNG</button>
+                <button className="primary-button" disabled={savingDesign || !designerTitle.trim()} onClick={() => void saveProductArt()}>{savingDesign ? "Saving..." : "Save to image library"}</button>
+              </div>
+              {designerSaveError && <p className="image-feedback error-feedback" role="alert">{designerSaveError}</p>}
+            </div>
+            <div className="designer-controls">
+              <div className="designer-control-heading"><h2>Design your artwork</h2><p>Personalize your product launch graphic.</p></div>
+              <label className="designer-label">Product image
+                <input ref={designerImageInput} type="file" accept="image/jpeg,image/png,image/webp,image/avif,image/gif" onChange={(event) => chooseDesignerImage(event.target.files?.[0] ?? null)} />
+              </label>
+              {designerImageName && <div className="designer-file-row"><span>{designerImageName}</span><button className="text-button" onClick={() => { chooseDesignerImage(null); if (designerImageInput.current) designerImageInput.current.value = ""; }}>Remove</button></div>}
+              {designerImageError && <p className="image-feedback error-feedback" role="alert">{designerImageError}</p>}
+              <label className="designer-label">Headline
+                <input maxLength={100} value={designerTitle} onChange={(event) => { setDesignerTitle(event.target.value); setDesignerSaveError(""); }} placeholder="Everyday, made better" />
+              </label>
+              <label className="designer-label">Supporting text
+                <input maxLength={100} value={designerSubtitle} onChange={(event) => setDesignerSubtitle(event.target.value)} placeholder="Thoughtful pieces for every day." />
+              </label>
+              <div className="designer-color-field">
+                <span>Background</span>
+                <div className="color-swatches">{designerBackgrounds.map((color) => <button key={color} type="button" className={`color-swatch ${designerBackground === color ? "selected" : ""}`} style={{ backgroundColor: color }} aria-label={`Set background ${color}`} aria-pressed={designerBackground === color} onClick={() => setDesignerBackground(color)} />)}<label className="custom-color-swatch" title="Custom background color"><span>+</span><input type="color" aria-label="Custom background color" value={designerBackground} onChange={(event) => setDesignerBackground(event.target.value)} /></label></div>
+              </div>
+              <div className="designer-color-field">
+                <span>Accent</span>
+                <div className="color-swatches">{designerAccents.map((color) => <button key={color} type="button" className={`color-swatch ${designerAccent === color ? "selected" : ""}`} style={{ backgroundColor: color }} aria-label={`Set accent ${color}`} aria-pressed={designerAccent === color} onClick={() => setDesignerAccent(color)} />)}<label className="custom-color-swatch" title="Custom accent color"><span>+</span><input type="color" aria-label="Custom accent color" value={designerAccent} onChange={(event) => setDesignerAccent(event.target.value)} /></label></div>
+              </div>
+              <p className="designer-tip">Upload an image from your device, then adjust the colors and copy. Save finished PNGs in the Images tab.</p>
+            </div>
+          </section>}
+
           {section === "Images" && <section className="image-library">
+            <div className="saved-designs-section">
+              <div className="image-library-heading">
+                <div><h2>Saved product designs <span className="result-count">{savedDesigns.length}</span></h2><p>Artwork saved on this computer in manager-shop/content/designs.</p></div>
+                <button className="secondary-button" disabled={loadingDesigns} onClick={() => void loadSavedDesigns()}>{loadingDesigns ? "Refreshing..." : "Refresh designs"}</button>
+              </div>
+              {designsError && <p className="image-feedback error-feedback" role="alert">{designsError}</p>}
+              {loadingDesigns && savedDesigns.length === 0 ? <div className="image-empty-state">Loading saved designs…</div> : savedDesigns.length ? <div className="image-grid">
+                {savedDesigns.map((design) => <article className="image-card" key={design.id}>
+                  <a className="saved-design-preview" href={`/api/designs/${design.id}`} target="_blank" rel="noreferrer" aria-label={`Open ${design.name}`} style={{ backgroundImage: `url("/api/designs/${design.id}")` }} />
+                  <div className="image-card-body">
+                    <strong title={design.name}>{design.name}</strong>
+                    <span>{design.width} × {design.height} · PNG · {formatBytes(design.bytes)}</span>
+                    <span>{new Date(design.createdAt).toLocaleDateString()}</span>
+                    <div className="image-card-actions">
+                      <a className="secondary-button design-download" href={`/api/designs/${design.id}`} download={`${design.name.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}.png`}>Download</a>
+                      <button className="delete-image-button" disabled={deletingDesignId === design.id} onClick={() => void deleteSavedDesign(design)}>{deletingDesignId === design.id ? "Deleting..." : "Delete"}</button>
+                    </div>
+                  </div>
+                </article>)}
+              </div> : !designsError && !loadingDesigns ? <div className="image-empty-state">No saved product designs yet. Create one in the Designer tab.</div> : null}
+            </div>
+            <div className="cloudinary-library-heading"><h2>Cloudinary image library</h2><p>Manage your uploaded product photos below.</p></div>
             <div className="image-library-heading">
               <div><h2>Cloudinary library <span className="result-count">{images.length}</span></h2><p>Images in manager-shop/products. Product images in use cannot be deleted.</p></div>
               <button className="secondary-button" disabled={loadingImages} onClick={() => void loadImagePage()}>{loadingImages ? "Refreshing..." : "Refresh"}</button>
