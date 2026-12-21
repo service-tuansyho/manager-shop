@@ -1,5 +1,29 @@
 [
   {
+    "name": "CAT t-shirt",
+    "category": "Tops",
+    "price": 5,
+    "stock": 1,
+    "color": "Natural",
+    "image": "https://res.cloudinary.com/ecommerce2024/image/upload/v1797847943/manager-shop/products/b0vyiitusg52s0mgpqjq.png",
+    "description": "t-shirt",
+    "id": "cat-t-shirt",
+    "sku": "APP-006",
+    "alt": "CAT t-shirt",
+    "badge": "",
+    "sizes": [
+      "XS",
+      "S",
+      "M",
+      "L",
+      "XL"
+    ],
+    "details": [
+      "Designed for everyday wear",
+      "See product label for care instructions"
+    ]
+  },
+  {
     "name": "t-shirt",
     "category": "Tops",
     "price": 20,
