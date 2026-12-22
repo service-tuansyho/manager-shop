@@ -268,6 +268,7 @@ export default function Home() {
   const [search, setSearch] = useState("");
   const [orderFilter, setOrderFilter] = useState("All orders");
   const [showProductForm, setShowProductForm] = useState(false);
+  const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [productName, setProductName] = useState("");
   const [productCategory, setProductCategory] = useState<ProductCategory>("Tops");
   const [productPrice, setProductPrice] = useState("");
@@ -279,6 +280,7 @@ export default function Home() {
   const [productDescription, setProductDescription] = useState("");
   const [saveError, setSaveError] = useState("");
   const [savingProduct, setSavingProduct] = useState(false);
+  const [deletingProductId, setDeletingProductId] = useState<string | null>(null);
   const productImageInput = useRef<HTMLInputElement>(null);
   const productImagePreviewUrl = useRef("");
   const [images, setImages] = useState<ManagedImage[]>([]);
@@ -714,6 +716,7 @@ export default function Home() {
   }
 
   function resetProductForm() {
+    setEditingProduct(null);
     setProductName("");
     setProductCategory("Tops");
     setProductPrice("");
@@ -726,15 +729,29 @@ export default function Home() {
     if (productImageInput.current) productImageInput.current.value = "";
   }
 
+  function editProduct(product: Product) {
+    resetProductForm();
+    setEditingProduct(product);
+    setProductName(product.name);
+    setProductCategory(product.category);
+    setProductPrice(String(product.price));
+    setProductStock(String(product.stock));
+    setProductColor(product.color);
+    setProductImage(product.image);
+    setProductDescription(product.description);
+    setShowProductForm(true);
+  }
+
   function closeProductForm() {
     resetProductForm();
     setShowProductForm(false);
   }
 
-  async function addProduct(event: React.FormEvent<HTMLFormElement>) {
+  async function saveProduct(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setSavingProduct(true);
     setSaveError("");
+    setProductsError("");
     try {
       const formData = new FormData();
       formData.set("name", productName);
@@ -746,10 +763,15 @@ export default function Home() {
       formData.set("description", productDescription);
       if (productImageFile) formData.set("imageFile", productImageFile);
 
-      const response = await fetch("/api/products", {
-        method: "POST",
-        body: formData,
-      });
+      const response = await fetch(
+        editingProduct
+          ? `/api/products?id=${encodeURIComponent(editingProduct.id)}`
+          : "/api/products",
+        {
+          method: editingProduct ? "PUT" : "POST",
+          body: formData,
+        },
+      );
       const result: unknown = await response.json();
       if (!response.ok) {
         const message =
@@ -771,6 +793,39 @@ export default function Home() {
       );
     } finally {
       setSavingProduct(false);
+    }
+  }
+
+  async function deleteProduct(product: Product) {
+    if (!window.confirm(`Delete "${product.name}"? This cannot be undone.`)) {
+      return;
+    }
+
+    setDeletingProductId(product.id);
+    setProductsError("");
+    try {
+      const response = await fetch(
+        `/api/products?id=${encodeURIComponent(product.id)}`,
+        { method: "DELETE" },
+      );
+      const result: unknown = await response.json();
+      if (!response.ok) {
+        const message =
+          result && typeof result === "object" && "error" in result
+            ? String(result.error)
+            : "Could not delete the product.";
+        throw new Error(message);
+      }
+      if (!isProductList(result)) {
+        throw new Error("The deleted product response has an invalid format.");
+      }
+      setProducts(result);
+    } catch (error) {
+      setProductsError(
+        error instanceof Error ? error.message : "Could not delete the product.",
+      );
+    } finally {
+      setDeletingProductId(null);
     }
   }
 
@@ -915,12 +970,13 @@ export default function Home() {
               <label className="search-field"><Icon name="search" /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search products..." /></label>
             </div>
             <div className="table-scroll"><table>
-              <thead><tr><th>PRODUCT</th><th>SKU</th><th>CATEGORY</th><th>PRICE</th><th>INVENTORY</th><th>STATUS</th></tr></thead>
+              <thead><tr><th>PRODUCT</th><th>SKU</th><th>CATEGORY</th><th>PRICE</th><th>INVENTORY</th><th>STATUS</th><th>ACTIONS</th></tr></thead>
               <tbody>{filteredProducts.map((product) => (
                 <tr key={product.id}>
                   <td><div className="product-cell"><span className={`product-thumb thumb-${productTone(product.id)}`}>{productInitials(product.name)}</span><strong>{product.name}</strong></div></td>
                   <td className="muted-cell">{product.sku}</td><td className="muted-cell">{product.category}</td><td className="total-cell">{money(product.price)}</td><td className="muted-cell">{product.stock} in stock</td>
                   <td>{product.stock === 0 ? <span className="product-status out">Out of stock</span> : product.stock <= 10 ? <span className="product-status low">Low stock</span> : <span className="product-status in">In stock</span>}</td>
+                  <td><div className="product-actions"><button type="button" className="secondary-button" onClick={() => editProduct(product)}>Edit</button><button type="button" className="delete-image-button" disabled={deletingProductId !== null} onClick={() => void deleteProduct(product)}>{deletingProductId === product.id ? "Deleting..." : "Delete"}</button></div></td>
                 </tr>
               ))}</tbody>
             </table>
@@ -1032,19 +1088,19 @@ export default function Home() {
       </section>
 
       {showProductForm && <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !savingProduct) closeProductForm(); }}>
-        <form className="product-modal" onSubmit={addProduct}>
-          <div className="modal-heading"><div><p className="eyebrow">PRODUCT CATALOG</p><h2>Add a product</h2></div><button type="button" className="modal-close" aria-label="Close dialog" disabled={savingProduct} onClick={closeProductForm}>×</button></div>
+        <form className="product-modal" onSubmit={saveProduct}>
+          <div className="modal-heading"><div><p className="eyebrow">PRODUCT CATALOG</p><h2>{editingProduct ? "Edit product" : "Add a product"}</h2></div><button type="button" className="modal-close" aria-label="Close dialog" disabled={savingProduct} onClick={closeProductForm}>×</button></div>
           <label>Product name<input autoFocus required value={productName} onChange={(event) => setProductName(event.target.value)} placeholder="e.g. Handmade ceramic bowl" /></label>
           <div className="form-row"><label>Category<select required value={productCategory} onChange={(event) => { const selected = productCategories.find((category) => category === event.target.value); if (selected) setProductCategory(selected); }}>{productCategories.map((category) => <option key={category}>{category}</option>)}</select></label><label>Price (USD)<input type="number" min="0" max="1000000" step="0.01" required value={productPrice} onChange={(event) => setProductPrice(event.target.value)} placeholder="0.00" /></label></div>
           <div className="form-row"><label>Stock quantity<input type="number" min="0" max="10000000" step="1" required value={productStock} onChange={(event) => setProductStock(event.target.value)} placeholder="0" /></label><label>Color<input maxLength={60} value={productColor} onChange={(event) => setProductColor(event.target.value)} placeholder="e.g. Oat" /></label></div>
           <label>Upload image to Cloudinary<input ref={productImageInput} type="file" accept="image/jpeg,image/png,image/webp,image/avif,image/gif" onChange={(event) => { const file = event.target.files?.[0] ?? null; if (!file) return; if (file.size > 10 * 1024 * 1024) { setSaveError("Choose an image smaller than 10 MB."); return; } if (!["image/jpeg", "image/png", "image/webp", "image/avif", "image/gif"].includes(file.type)) { setSaveError("Use a JPG, PNG, WebP, AVIF, or GIF image."); return; } setSaveError(""); chooseProductImage(file); }} /></label>
-          {productImagePreview && <div className="image-preview" role="img" aria-label={`Preview of ${productImageFile?.name ?? "selected product image"}`} style={{ backgroundImage: `url("${productImagePreview}")` }} />}
+          {productImagePreview ? <div className="image-preview" role="img" aria-label={`Preview of ${productImageFile?.name ?? "selected product image"}`} style={{ backgroundImage: `url("${productImagePreview}")` }} /> : editingProduct && productImage && <div className="image-preview" role="img" aria-label={`Current image for ${editingProduct.name}`} style={{ backgroundImage: `url("${productImage}")` }} />}
           <p className="modal-note">Uploads use server-only Cloudinary credentials. The selected file is uploaded when you save the product.</p>
-          <label>Image URL (optional; uploaded file takes priority)<input type="url" value={productImage} onChange={(event) => setProductImage(event.target.value)} placeholder="Optional — uses a placeholder if empty" /></label>
+          <label>Image URL (optional; uploaded file takes priority)<input type="text" inputMode="url" value={productImage} onChange={(event) => setProductImage(event.target.value)} placeholder="Optional — uses a placeholder if empty" /></label>
           <label>Description<textarea rows={3} maxLength={2000} value={productDescription} onChange={(event) => setProductDescription(event.target.value)} placeholder="Describe the product for your storefront" /></label>
           <p className="modal-note">Saves to manager-shop/content/products.json and shop/src/content/products.json.</p>
           {saveError && <p className="form-error" role="alert">{saveError}</p>}
-          <div className="modal-actions"><button type="button" className="secondary-button" disabled={savingProduct} onClick={closeProductForm}>Cancel</button><button type="submit" className="primary-button" disabled={savingProduct}><Icon name="plus" /> {savingProduct ? "Saving..." : "Save product"}</button></div>
+          <div className="modal-actions"><button type="button" className="secondary-button" disabled={savingProduct} onClick={closeProductForm}>Cancel</button><button type="submit" className="primary-button" disabled={savingProduct}><Icon name={editingProduct ? "settings" : "plus"} /> {savingProduct ? "Saving..." : editingProduct ? "Save changes" : "Save product"}</button></div>
         </form>
       </div>}
     </main>

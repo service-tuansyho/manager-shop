@@ -25,7 +25,7 @@ Open the **Designer** tab to make square product artwork. Add a product image, e
 
 ## Current scope
 
-The dashboard includes sample sales and order data, searchable product and order tables, order status updates, and an add-product form. New products are written to `manager-shop/content/products.json` and mirrored to `shop/src/content/products.json`; the storefront reads its product catalog from that JSON file. Restart or rebuild the `shop` app to include newly added products in a production build.
+The dashboard includes sample sales and order data, searchable product and order tables, order status updates, and a product form for adding and editing products. Products can also be deleted from the catalog. Product changes are written to `manager-shop/content/products.json` and mirrored to `shop/src/content/products.json`; the storefront reads its product catalog from that JSON file. Restart or rebuild the `shop` app to include product changes in a production build.
 
 Product saves write to the local workspace, so run the manager locally with access to the sibling `shop` folder. This is file-based storage, not a hosted database, and there is no sign-in yet.
 

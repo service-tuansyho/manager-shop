@@ -194,12 +194,21 @@ export async function GET() {
   }
 }
 
-export async function POST(request: Request) {
+async function saveProduct(request: Request, isUpdate: boolean) {
   if (!isLocalSameOriginRequest(request)) {
     return Response.json(
       { error: "Product files can only be updated from the local manager app." },
       { status: 403 },
     );
+  }
+
+  const productId = new URL(request.url).searchParams.get("id");
+  if (
+    (isUpdate &&
+      (!productId || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(productId))) ||
+    (!isUpdate && productId)
+  ) {
+    return Response.json({ error: "Product not found." }, { status: 400 });
   }
 
   const contentType = request.headers.get("content-type") ?? "";
@@ -257,6 +266,21 @@ export async function POST(request: Request) {
     return Response.json({ error: validated.error }, { status: 400 });
   }
 
+  if (isUpdate) {
+    try {
+      const currentProducts = await readProducts();
+      if (!currentProducts.some((product) => product.id === productId)) {
+        return Response.json({ error: "Product not found." }, { status: 404 });
+      }
+    } catch (error) {
+      console.error("Could not read the manager product catalog.", error);
+      return Response.json(
+        { error: "Could not load the product catalog. Check content/products.json." },
+        { status: 500 },
+      );
+    }
+  }
+
   let productImage = validated.input.image;
   let productImagePublicId: string | undefined;
   if (imageFile) {
@@ -290,6 +314,36 @@ export async function POST(request: Request) {
   try {
     const products = await serializeWrite(async () => {
       const currentProducts = await readProducts();
+      if (isUpdate) {
+        const existingProduct = currentProducts.find(
+          (product) => product.id === productId,
+        );
+        if (!existingProduct) {
+          throw new Error("PRODUCT_NOT_FOUND");
+        }
+
+        const {
+          imagePublicId: previousImagePublicId,
+          ...existingProductWithoutImagePublicId
+        } = existingProduct;
+        const updatedProduct: Product = {
+          ...existingProductWithoutImagePublicId,
+          ...validated.input,
+          image: productImage,
+          alt: validated.input.name,
+          ...(productImagePublicId
+            ? { imagePublicId: productImagePublicId }
+            : productImage === existingProduct.image && previousImagePublicId
+              ? { imagePublicId: previousImagePublicId }
+              : {}),
+        };
+        const nextProducts = currentProducts.map((product) =>
+          product.id === productId ? updatedProduct : product,
+        );
+        await writeProductFiles(nextProducts);
+        return nextProducts;
+      }
+
       const baseId = slugify(validated.input.name) || "product";
       let id = baseId;
       let suffix = 2;
@@ -319,13 +373,66 @@ export async function POST(request: Request) {
       return nextProducts;
     });
 
-    return Response.json(products, { status: 201 });
+    return Response.json(products, { status: isUpdate ? 200 : 201 });
   } catch (error) {
+    if (error instanceof Error && error.message === "PRODUCT_NOT_FOUND") {
+      return Response.json({ error: "Product not found." }, { status: 404 });
+    }
     console.error("Could not save product to both content catalogs.", error);
     return Response.json(
       {
         error:
           "Could not save the product to both folders. Check write permissions and try again.",
+      },
+      { status: 500 },
+    );
+  }
+}
+
+export async function POST(request: Request) {
+  return saveProduct(request, false);
+}
+
+export async function PUT(request: Request) {
+  return saveProduct(request, true);
+}
+
+export async function DELETE(request: Request) {
+  if (!isLocalSameOriginRequest(request)) {
+    return Response.json(
+      { error: "Product files can only be updated from the local manager app." },
+      { status: 403 },
+    );
+  }
+
+  const productId = new URL(request.url).searchParams.get("id");
+  if (!productId || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(productId)) {
+    return Response.json({ error: "Product not found." }, { status: 400 });
+  }
+
+  try {
+    const products = await serializeWrite(async () => {
+      const currentProducts = await readProducts();
+      if (!currentProducts.some((product) => product.id === productId)) {
+        return null;
+      }
+      const nextProducts = currentProducts.filter(
+        (product) => product.id !== productId,
+      );
+      await writeProductFiles(nextProducts);
+      return nextProducts;
+    });
+
+    if (!products) {
+      return Response.json({ error: "Product not found." }, { status: 404 });
+    }
+    return Response.json(products);
+  } catch (error) {
+    console.error("Could not delete product from both content catalogs.", error);
+    return Response.json(
+      {
+        error:
+          "Could not delete the product from both folders. Check write permissions and try again.",
       },
       { status: 500 },
     );
