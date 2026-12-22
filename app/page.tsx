@@ -18,12 +18,22 @@ type OrderStatus = "Processing" | "Shipped" | "Delivered";
 type Order = {
   id: string;
   customer: string;
+  email: string;
   date: string;
-  items: number;
-  total: number;
+  items: OrderItem[];
+  totalCents: number;
   status: OrderStatus;
   initials: string;
   color: string;
+  shippingAddress: Record<string, string> | null;
+};
+
+type OrderItem = {
+  productId: string;
+  name: string;
+  size: string;
+  quantity: number;
+  unitPriceCents: number;
 };
 
 type ManagedImage = {
@@ -228,16 +238,43 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-const initialOrders: Order[] = [
-  { id: "#1048", customer: "Olivia Martin", date: "Today, 10:42 AM", items: 2, total: 56, status: "Processing", initials: "OM", color: "peach" },
-  { id: "#1047", customer: "Jackson Lee", date: "Today, 9:18 AM", items: 1, total: 32, status: "Shipped", initials: "JL", color: "blue" },
-  { id: "#1046", customer: "Isabella Nguyen", date: "Yesterday", items: 3, total: 74, status: "Delivered", initials: "IN", color: "lavender" },
-  { id: "#1045", customer: "William Kim", date: "Yesterday", items: 2, total: 42, status: "Processing", initials: "WK", color: "mint" },
-  { id: "#1044", customer: "Sophia Chen", date: "May 18, 2025", items: 1, total: 28, status: "Delivered", initials: "SC", color: "yellow" },
-];
-
 const money = (amount: number) =>
-  new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 }).format(amount);
+  new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(amount);
+
+function isOrderStatus(value: unknown): value is OrderStatus {
+  return value === "Processing" || value === "Shipped" || value === "Delivered";
+}
+
+function isOrderItem(value: unknown): value is OrderItem {
+  if (!value || typeof value !== "object") return false;
+  const item = value as Record<string, unknown>;
+  return (
+    typeof item.productId === "string" &&
+    typeof item.name === "string" &&
+    typeof item.size === "string" &&
+    typeof item.quantity === "number" &&
+    typeof item.unitPriceCents === "number"
+  );
+}
+
+function isOrder(value: unknown): value is Order {
+  if (!value || typeof value !== "object") return false;
+  const order = value as Record<string, unknown>;
+  return (
+    typeof order.id === "string" &&
+    typeof order.customer === "string" &&
+    typeof order.email === "string" &&
+    typeof order.date === "string" &&
+    Array.isArray(order.items) &&
+    order.items.every(isOrderItem) &&
+    typeof order.totalCents === "number" &&
+    isOrderStatus(order.status) &&
+    (order.shippingAddress === null ||
+      (!!order.shippingAddress &&
+        typeof order.shippingAddress === "object" &&
+        !Array.isArray(order.shippingAddress)))
+  );
+}
 
 function Icon({ name }: { name: string }) {
   const paths: Record<string, React.ReactNode> = {
@@ -264,9 +301,17 @@ export default function Home() {
   const [products, setProducts] = useState<Product[]>([]);
   const [loadingProducts, setLoadingProducts] = useState(true);
   const [productsError, setProductsError] = useState("");
-  const [orders, setOrders] = useState(initialOrders);
+  const [orders, setOrders] = useState<Order[]>([]);
+  const [ordersError, setOrdersError] = useState("");
+  const [loadingOrders, setLoadingOrders] = useState(true);
+  const [updatingOrderId, setUpdatingOrderId] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [orderFilter, setOrderFilter] = useState("All orders");
+  const [authState, setAuthState] = useState<"loading" | "signed-out" | "signed-in">("loading");
+  const [authConfigured, setAuthConfigured] = useState(false);
+  const [authError, setAuthError] = useState("");
+  const [loginPassword, setLoginPassword] = useState("");
+  const [loggingIn, setLoggingIn] = useState(false);
   const [showProductForm, setShowProductForm] = useState(false);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [productName, setProductName] = useState("");
@@ -312,6 +357,74 @@ export default function Home() {
   const designerCanvas = useRef<HTMLCanvasElement>(null);
   const designerImageInput = useRef<HTMLInputElement>(null);
   const designerImageUrlRef = useRef("");
+
+  useEffect(() => {
+    let active = true;
+    async function checkSession() {
+      try {
+        const response = await fetch("/api/auth", { cache: "no-store" });
+        const result: unknown = await response.json();
+        if (!response.ok || !result || typeof result !== "object") {
+          throw new Error("Could not check the manager sign-in status.");
+        }
+        const auth = result as Record<string, unknown>;
+        if (active) {
+          setAuthConfigured(auth.configured === true);
+          setAuthState(auth.authenticated === true ? "signed-in" : "signed-out");
+        }
+      } catch (error) {
+        if (active) {
+          setAuthError(
+            error instanceof Error ? error.message : "Could not check manager sign-in.",
+          );
+          setAuthState("signed-out");
+        }
+      }
+    }
+
+    void checkSession();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (authState !== "signed-in") return;
+    let active = true;
+
+    async function loadOrders() {
+      setLoadingOrders(true);
+      setOrdersError("");
+      try {
+        const response = await fetch("/api/orders", { cache: "no-store" });
+        const result: unknown = await response.json();
+        if (!response.ok) {
+          const message =
+            result && typeof result === "object" && "error" in result
+              ? String(result.error)
+              : "Could not load customer orders.";
+          throw new Error(message);
+        }
+        if (!Array.isArray(result) || !result.every(isOrder)) {
+          throw new Error("The customer order response has an invalid format.");
+        }
+        if (active) setOrders(result);
+      } catch (error) {
+        if (active) {
+          setOrdersError(
+            error instanceof Error ? error.message : "Could not load customer orders.",
+          );
+        }
+      } finally {
+        if (active) setLoadingOrders(false);
+      }
+    }
+
+    void loadOrders();
+    return () => {
+      active = false;
+    };
+  }, [authState]);
 
   useEffect(() => {
     let active = true;
@@ -413,7 +526,7 @@ export default function Home() {
   ), [products, search]);
 
   const filteredOrders = useMemo(() => orders.filter((order) => {
-    const matchesText = `${order.id} ${order.customer}`.toLowerCase().includes(search.toLowerCase());
+    const matchesText = `${order.id} ${order.customer} ${order.email}`.toLowerCase().includes(search.toLowerCase());
     return matchesText && (orderFilter === "All orders" || order.status === orderFilter);
   }), [orders, orderFilter, search]);
 
@@ -829,11 +942,124 @@ export default function Home() {
     }
   }
 
-  function advanceOrder(orderId: string) {
-    setOrders((current) => current.map((order) => order.id !== orderId ? order : {
-      ...order,
-      status: order.status === "Processing" ? "Shipped" : order.status === "Shipped" ? "Delivered" : "Delivered",
-    }));
+  async function signIn() {
+    setLoggingIn(true);
+    setAuthError("");
+    try {
+      const response = await fetch("/api/auth", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password: loginPassword }),
+      });
+      const result: unknown = await response.json();
+      if (!response.ok) {
+        const message =
+          result && typeof result === "object" && "error" in result
+            ? String(result.error)
+            : "Could not sign in.";
+        throw new Error(message);
+      }
+      setLoginPassword("");
+      setAuthState("signed-in");
+    } catch (error) {
+      setAuthError(error instanceof Error ? error.message : "Could not sign in.");
+    } finally {
+      setLoggingIn(false);
+    }
+  }
+
+  async function signOut() {
+    const response = await fetch("/api/auth", { method: "DELETE" });
+    if (!response.ok) {
+      setAuthError("Could not sign out. Please try again.");
+      return;
+    }
+    setOrders([]);
+    setAuthState("signed-out");
+  }
+
+  async function advanceOrder(orderId: string) {
+    const order = orders.find((item) => item.id === orderId);
+    if (!order || order.status === "Delivered") return;
+    const status: OrderStatus =
+      order.status === "Processing" ? "Shipped" : "Delivered";
+    setUpdatingOrderId(orderId);
+    setOrdersError("");
+    try {
+      const response = await fetch("/api/orders", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: orderId, status }),
+      });
+      const result: unknown = await response.json();
+      if (!response.ok) {
+        const message =
+          result && typeof result === "object" && "error" in result
+            ? String(result.error)
+            : "Could not update the order.";
+        throw new Error(message);
+      }
+      setOrders((current) =>
+        current.map((item) => (item.id === orderId ? { ...item, status } : item)),
+      );
+    } catch (error) {
+      setOrdersError(
+        error instanceof Error ? error.message : "Could not update the order.",
+      );
+    } finally {
+      setUpdatingOrderId(null);
+    }
+  }
+
+  if (authState === "loading") {
+    return <main className="auth-page"><p>Checking manager sign-in...</p></main>;
+  }
+
+  if (authState === "signed-out") {
+    return (
+      <main className="auth-page">
+        <form
+          className="auth-card"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void signIn();
+          }}
+        >
+          <span className="brand-mark">s<span>.</span></span>
+          <p className="eyebrow">SHOPKEEPER</p>
+          <h1>Manager sign in</h1>
+          <p className="heading-subtitle">
+            Sign in to manage products and view customer orders.
+          </p>
+          {!authConfigured && (
+            <p className="form-error" role="alert">
+              Set a MANAGER_PASSWORD of at least 12 characters and a random
+              MANAGER_SESSION_SECRET of at least 32 characters in
+              manager-shop/.env.local, then restart the app.
+            </p>
+          )}
+          {authError && <p className="form-error" role="alert">{authError}</p>}
+          <label>
+            Manager password
+            <input
+              type="password"
+              autoComplete="current-password"
+              value={loginPassword}
+              onChange={(event) => setLoginPassword(event.target.value)}
+              required
+              disabled={!authConfigured || loggingIn}
+            />
+          </label>
+          <button
+            className="primary-button"
+            type="submit"
+            disabled={!authConfigured || loggingIn}
+          >
+            {loggingIn ? "Signing in..." : "Sign in"}
+          </button>
+        </form>
+      </main>
+    );
   }
 
   return (
@@ -859,7 +1085,7 @@ export default function Home() {
           ].map(([label, icon]) => (
             <button key={label} className={`nav-item ${activeSection === label ? "active" : ""}`} onClick={() => { setActiveSection(label); setSearch(""); if (label === "Images") { void loadImagePage(); void loadSavedDesigns(); } }}>
               <Icon name={icon} /><span>{label}</span>
-              {label === "Orders" && <span className="nav-count">8</span>}
+              {label === "Orders" && orders.length > 0 && <span className="nav-count">{orders.length}</span>}
             </button>
           ))}
         </nav>
@@ -878,9 +1104,10 @@ export default function Home() {
           <button className="mobile-menu" aria-label="Open menu"><Icon name="menu" /></button>
           <div className="breadcrumbs"><span>Store</span><span className="crumb-slash">/</span><strong>{section}</strong></div>
           <div className="topbar-actions">
-            <span className="today-label">Tuesday, May 20, 2025</span>
+            <span className="today-label">{new Date().toLocaleDateString()}</span>
             <button className="icon-button notification-button" aria-label="Notifications"><span className="bell">♧</span><i /></button>
             <div className="top-avatar">AM</div>
+            <button className="secondary-button" onClick={() => void signOut()}>Sign out</button>
           </div>
         </header>
 
@@ -947,21 +1174,47 @@ export default function Home() {
                 {section === "Overview" && <button className="text-button" onClick={() => { setActiveSection("Orders"); setSearch(""); }}>View all <span>→</span></button>}
               </div>
             </div>
+            {ordersError && <p className="form-error order-feedback" role="alert">{ordersError}</p>}
             <div className="table-scroll"><table>
               <thead><tr><th>ORDER</th><th>CUSTOMER</th><th>DATE</th><th>ITEMS</th><th>TOTAL</th><th>STATUS</th><th /></tr></thead>
               <tbody>{filteredOrders.slice(0, section === "Overview" ? 4 : undefined).map((order) => (
                 <tr key={order.id}>
                   <td className="order-id">{order.id}</td>
-                  <td><div className="customer-cell"><span className={`customer-avatar avatar-${order.color}`}>{order.initials}</span><span>{order.customer}</span></div></td>
-                  <td className="muted-cell">{order.date}</td><td className="muted-cell">{order.items} {order.items === 1 ? "item" : "items"}</td><td className="total-cell">{money(order.total)}</td>
+                  <td>
+                    <div className="customer-cell">
+                      <span className={`customer-avatar avatar-${order.color}`}>{order.initials}</span>
+                      <div className="customer-copy">
+                        <strong>{order.customer}</strong>
+                        {order.email && <span>{order.email}</span>}
+                        <details>
+                          <summary>Order details</summary>
+                          {order.shippingAddress && (
+                            <p>
+                              Ship to: {Object.values(order.shippingAddress).join(", ")}
+                            </p>
+                          )}
+                          <ul>
+                            {order.items.map((item, index) => (
+                              <li key={`${item.productId}-${item.size}-${index}`}>
+                                {item.name} · {item.size} · Qty {item.quantity}
+                              </li>
+                            ))}
+                          </ul>
+                        </details>
+                      </div>
+                    </div>
+                  </td>
+                  <td className="muted-cell">{new Date(order.date).toLocaleString()}</td>
+                  <td className="muted-cell">{order.items.reduce((sum, item) => sum + item.quantity, 0)} items</td>
+                  <td className="total-cell">{money(order.totalCents / 100)}</td>
                   <td><StatusBadge status={order.status} /></td>
-                  <td><button className="row-action" title={order.status === "Processing" ? "Mark as shipped" : "Advance order status"} aria-label={`${order.status === "Processing" ? "Mark as shipped" : "Advance status for"} ${order.id}`} onClick={() => advanceOrder(order.id)}>···</button></td>
+                  <td><button className="row-action" disabled={order.status === "Delivered" || updatingOrderId === order.id} title={order.status === "Processing" ? "Mark as shipped" : "Mark as delivered"} aria-label={`${order.status === "Processing" ? "Mark as shipped" : "Mark as delivered"} ${order.id}`} onClick={() => void advanceOrder(order.id)}>···</button></td>
                 </tr>
               ))}</tbody>
             </table>
-            {filteredOrders.length === 0 && <div className="empty-state">No orders match your search.</div>}
+            {loadingOrders ? <div className="empty-state">Loading customer orders...</div> : filteredOrders.length === 0 && <div className="empty-state">{orders.length === 0 ? "No completed orders yet." : "No orders match your search."}</div>}
             </div>
-            {section === "Orders" && <div className="table-footer"><span>Showing {filteredOrders.length} of {orders.length} orders</span><span className="table-tip">Tip: use ··· to move an order to its next status.</span></div>}
+            {section === "Orders" && <div className="table-footer"><span>Showing {filteredOrders.length} of {orders.length} orders</span><span className="table-tip">Use ··· to update fulfillment status.</span></div>}
           </section>}
 
           {section === "Products" && <section className="table-card products-card">
